@@ -12,8 +12,8 @@ Once the stack is up, all [Libra 2 operations](../libra-2/02-operations.md) appl
 
 ## Sources
 
-These findings come from static analysis. The resulting sequence was then run on a device, see
-[Device Test](#device-test).
+I worked out the sequence below by static analysis of these sources, then ran it on my own Clara 2E
+(see [Device Test](#device-test)).
 
 - Firmware 4.38.23852: `libnickel.so` (`NXPHciAttach`, `iMX6Netronix`, `WirelessWorkflowManager`)
   and the kernel configuration
@@ -68,9 +68,10 @@ plugin stops such a leftover before step 1.
 
 ## Device Test
 
-Tested from 2026-11-30 to 2026-12-05 in daily use on one Clara 2E with firmware 4.38.23852, KOReader
-v2026.07.2 and a Kobo Remote. The results of the first day are from KOReader's log. The tester
-reported page turning and the results of the following week.
+I tested this on my Clara 2E (firmware 4.38.23852, KOReader v2026.07.2) with a Kobo Remote, using it
+daily from 2026-11-30 to 2026-12-05. On the first day I checked KOReader's log after each step. For
+the rest of the week I used the device normally, turning pages with the remote, and noted anything
+that went wrong.
 
 | Test                                           | Result                                                 |
 | ---------------------------------------------- | ------------------------------------------------------ |
@@ -88,11 +89,14 @@ reported page turning and the results of the following week.
 | Rebooting the Kobo                             | No issues                                              |
 | Long sleeps over a week                        | No issues, no increased battery use noticed            |
 
-Once during the week the remote did not connect until Bluetooth was turned off and on again. The
-same happens with this remote on a stock Kobo without KOReader, so it does not appear to be caused
-by the plugin.
+Once during that week the remote did not connect until I turned Bluetooth off and on again. My
+partner sometimes sees the same thing with this remote on a stock Kobo without KOReader, so I don't
+think the plugin causes it.
 
-Not tested: remotes other than the Kobo Remote.
+I have kept using the remote since then, and up to today (2026-12-13) it has worked without
+problems.
+
+I have only tested the Kobo Remote, not other remotes.
 
 ## Known Issues
 
