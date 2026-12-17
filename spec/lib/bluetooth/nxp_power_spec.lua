@@ -111,6 +111,14 @@ describe("NxpPower", function()
             assert.are.same({}, getExecutedCommands())
         end)
 
+        it("should not load the driver when the marker cannot be created", function()
+            files.setFailure(NxpPower.WIFI_LOADED_MARKER)
+
+            assert.is_false(NxpPower.loadFirmware())
+            assert.are.same({}, ioctls)
+            assert.are.same({}, getExecutedCommands())
+        end)
+
         it("should stop when the chip cannot be powered", function()
             NxpPower.ntxIoctl = function()
                 return false

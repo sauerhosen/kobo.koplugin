@@ -1587,6 +1587,13 @@ if not package.preload["ui/uimanager"] then
 
         function UIManager:close(widget)
             table.insert(self._close_calls, { widget = widget })
+
+            -- A closed widget is not shown anymore
+            for i = #self._shown_widgets, 1, -1 do
+                if self._shown_widgets[i] == widget then
+                    table.remove(self._shown_widgets, i)
+                end
+            end
         end
 
         function UIManager:broadcastEvent(event)

@@ -14,6 +14,8 @@ describe("Clara2EBluetooth", function()
     local enabled
     local marker
     local releases
+    local turn_off_calls
+    local turn_off_succeeds
     local turn_on_calls
     local turn_on_succeeds
     local original_model
@@ -69,6 +71,8 @@ describe("Clara2EBluetooth", function()
         enabled = false
         marker = false
         releases = 0
+        turn_off_calls = 0
+        turn_off_succeeds = true
         turn_on_calls = 0
         turn_on_succeeds = true
 
@@ -81,6 +85,15 @@ describe("Clara2EBluetooth", function()
             marker = not NetworkMgr._wifi_on
 
             return turn_on_succeeds
+        end)
+        patch(DbusAdapter, "turnOff", function()
+            turn_off_calls = turn_off_calls + 1
+
+            if turn_off_succeeds then
+                enabled = false
+            end
+
+            return turn_off_succeeds
         end)
         patch(NxpPower, "wasWifiLoadedForBluetooth", function()
             return marker
@@ -98,7 +111,9 @@ describe("Clara2EBluetooth", function()
     end)
 
     after_each(function()
-        for _, entry in ipairs(originals) do
+        -- Backwards, so that a value patched twice gets its first original back
+        for i = #originals, 1, -1 do
+            local entry = originals[i]
             entry[1][entry[2]] = entry[3]
         end
 
@@ -222,9 +237,54 @@ describe("Clara2EBluetooth", function()
         UIManager:executeScheduledTasks()
 
         assert.are.equal(0, completed)
+        assert.are.equal(1, turn_off_calls)
         assert.are.equal(1, UIManager._allow_standby_calls)
         assert.is_false(instance.bluetooth_standby_prevented)
         assert.are.equal("Failed to enable Bluetooth. Check device logs.", lastMessage())
+    end)
+
+    it("should keep standby prevented when the adapter cannot be stopped after the Wi-Fi release", function()
+        NxpPower.releaseWifi = function()
+            enabled = false
+
+            return true
+        end
+        turn_off_succeeds = false
+        local instance = newInstance()
+
+        instance:turnBluetoothOn()
+        UIManager:executeScheduledTasks()
+
+        assert.are.equal(1, turn_off_calls)
+        assert.are.equal(0, UIManager._allow_standby_calls)
+        assert.is_true(instance.bluetooth_standby_prevented)
+        assert.are.equal("Failed to enable Bluetooth. Check device logs.", lastMessage())
+    end)
+
+    it("should keep the marker when releasing Wi-Fi fails and try again on the next enable", function()
+        local release_succeeds = false
+        NxpPower.releaseWifi = function()
+            releases = releases + 1
+
+            return release_succeeds
+        end
+        local instance = newInstance()
+
+        instance:turnBluetoothOn()
+        UIManager:executeScheduledTasks()
+        assert.are.equal(1, releases)
+        assert.is_true(marker)
+        assert.is_true(Clara2EBluetooth.wifi_release_failed)
+
+        instance:turnBluetoothOff()
+        release_succeeds = true
+        -- The driver is still loaded
+        NetworkMgr._wifi_on = true
+        instance:turnBluetoothOn()
+
+        assert.are.equal(2, releases)
+        assert.is_false(marker)
+        assert.is_false(Clara2EBluetooth.wifi_release_failed)
     end)
 
     it("should report a failure when the adapter comes up only after the wait", function()
@@ -271,6 +331,126 @@ describe("Clara2EBluetooth", function()
         UIManager:executeScheduledTasks(Clara2EBluetooth.BLUETOOTH_ENABLE_MAX_POLLS + 5)
         assert.are.equal("Bluetooth disabled", lastMessage())
         assert.are.equal(1, UIManager._allow_standby_calls)
+    end)
+
+    it("should cancel a queued enable when turned off", function()
+        local instance = newInstance()
+        instance:turnBluetoothOn()
+        instance:turnBluetoothOff()
+
+        assert.is_false(instance.enable_in_progress)
+        assert.is_false(instance.bluetooth_standby_prevented)
+        assert.is_false(KoboBluetooth.wifi_borrowed)
+        assert.are.equal(1, UIManager._allow_standby_calls)
+        assert.are.equal("Bluetooth disabled", lastMessage())
+
+        UIManager:executeScheduledTasks()
+        assert.are.equal(0, turn_on_calls)
+    end)
+
+    it("should cancel an enable that waits for Wi-Fi when turned off", function()
+        NetworkMgr.pending_connection = true
+        local instance = newInstance()
+        local completed = 0
+
+        instance:turnBluetoothOn(false, function()
+            completed = completed + 1
+        end)
+        UIManager:executeScheduledTasks(3)
+        instance:turnBluetoothOff()
+        assert.is_false(instance.enable_in_progress)
+
+        NetworkMgr.pending_connection = false
+        NetworkMgr._wifi_on = true
+        UIManager:executeScheduledTasks()
+
+        assert.are.equal(0, turn_on_calls)
+        assert.are.equal(0, completed)
+        assert.are.equal(1, UIManager._allow_standby_calls)
+    end)
+
+    it("should turn Bluetooth off once it comes up after Disable was chosen", function()
+        turn_on_succeeds = false
+        local instance = newInstance()
+        local completed = 0
+
+        instance:turnBluetoothOn(false, function()
+            completed = completed + 1
+        end)
+        UIManager:executeScheduledTasks(1)
+        instance:turnBluetoothOff()
+        assert.is_true(instance.enable_in_progress)
+        assert.are.equal("Bluetooth disabled", lastMessage())
+
+        enabled = true
+        UIManager:executeScheduledTasks()
+
+        assert.is_false(enabled)
+        assert.are.equal(1, turn_off_calls)
+        assert.are.equal(0, completed)
+        assert.are.equal(1, releases)
+        assert.is_false(instance.enable_in_progress)
+        assert.is_false(KoboBluetooth.wifi_borrowed)
+        assert.are.equal(1, UIManager._allow_standby_calls)
+    end)
+
+    it("should not report a failure for a disabled enable that times out", function()
+        turn_on_succeeds = false
+        local instance = newInstance()
+
+        instance:turnBluetoothOn()
+        UIManager:executeScheduledTasks(1)
+        instance:turnBluetoothOff()
+        UIManager:executeScheduledTasks(Clara2EBluetooth.BLUETOOTH_ENABLE_MAX_POLLS + 5)
+
+        assert.is_false(instance.enable_in_progress)
+        assert.are.equal("Bluetooth disabled", lastMessage())
+        assert.are.equal(1, UIManager._allow_standby_calls)
+    end)
+
+    it("should not let the poll of a turned-off attempt complete a newer one", function()
+        turn_on_succeeds = false
+        local instance = newInstance()
+        local first = 0
+        local second = 0
+
+        instance:turnBluetoothOn(false, function()
+            first = first + 1
+        end)
+        UIManager:executeScheduledTasks(1)
+        enabled = true
+        instance:turnBluetoothOff()
+        instance:turnBluetoothOn(false, function()
+            second = second + 1
+        end)
+        UIManager:executeScheduledTasks(1)
+
+        enabled = true
+        UIManager:executeScheduledTasks()
+
+        assert.are.equal(0, first)
+        assert.are.equal(1, second)
+        assert.are.equal("Bluetooth enabled", lastMessage())
+    end)
+
+    it("should run a callback asked for while enabling once the adapter is up", function()
+        turn_on_succeeds = false
+        local instance = newInstance()
+        local completed = {}
+
+        instance:turnBluetoothOn(false, function()
+            table.insert(completed, "first")
+        end)
+        UIManager:executeScheduledTasks(1)
+        instance:turnBluetoothOn(false, function()
+            table.insert(completed, "second")
+        end)
+
+        enabled = true
+        UIManager:executeScheduledTasks()
+
+        assert.are.equal(1, turn_on_calls)
+        assert.are.same({ "first", "second" }, completed)
     end)
 
     it("should ignore a second request while enabling", function()
@@ -327,7 +507,9 @@ describe("Clara2EBluetooth", function()
         end)
 
         it("should not touch a menu that was closed meanwhile", function()
+            UIManager:show(menu.show_parent)
             tapToggle(newInstance())
+            UIManager:close(menu.show_parent)
             UIManager:executeScheduledTasks()
 
             assert.is_true(enabled)

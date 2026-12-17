@@ -2386,7 +2386,7 @@ describe("KoboBluetooth", function()
 
                 assert.is_false(result)
                 -- Should show connecting message and then error message
-                assert.are.equal(2, #UIManager._shown_widgets)
+                assert.are.equal(2, #UIManager._show_calls)
             end)
 
             it("should return false if device already connected", function()
@@ -2422,7 +2422,7 @@ describe("KoboBluetooth", function()
 
                 assert.is_false(result)
                 -- Should show connecting message and then error message
-                assert.are.equal(2, #UIManager._shown_widgets)
+                assert.are.equal(2, #UIManager._show_calls)
             end)
 
             it("should call input handler on successful connection", function()

@@ -236,11 +236,16 @@ function NxpPower.loadFirmware()
 
     logger.info("NxpPower: loading the Wi-Fi driver to start the Bluetooth firmware")
 
-    local marker = io.open(NxpPower.WIFI_LOADED_MARKER, "w")
+    -- Without the marker the driver would never be released again
+    local marker, err = io.open(NxpPower.WIFI_LOADED_MARKER, "w")
 
-    if marker then
-        marker:close()
+    if not marker then
+        logger.warn("NxpPower: cannot create", NxpPower.WIFI_LOADED_MARKER, "leaving Wi-Fi off:", err)
+
+        return false
     end
+
+    marker:close()
 
     if not NxpPower.ntxIoctl(NxpPower.CM_WIFI_CTRL, 1) then
         return false
