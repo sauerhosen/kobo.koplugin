@@ -18,6 +18,8 @@ describe("Clara2EBluetooth", function()
     local turn_off_succeeds
     local turn_on_calls
     local turn_on_succeeds
+    local subprocess_results
+    local subprocess_finishes
     local original_model
     local original_is_mtk
     local originals
@@ -85,6 +87,18 @@ describe("Clara2EBluetooth", function()
             marker = not NetworkMgr._wifi_on
 
             return turn_on_succeeds
+        end)
+        -- The subprocess runs inline here and records its result, unless a
+        -- test sets subprocess_finishes to false to treat it as still running
+        subprocess_results = {}
+        subprocess_finishes = true
+        patch(Clara2EBluetooth, "_writeEnableResult", function(token, ok)
+            if subprocess_finishes then
+                subprocess_results[token] = ok and "ok" or "failed"
+            end
+        end)
+        patch(Clara2EBluetooth, "_readEnableResult", function(token)
+            return subprocess_results[token]
         end)
         patch(DbusAdapter, "turnOff", function()
             turn_off_calls = turn_off_calls + 1
@@ -310,6 +324,7 @@ describe("Clara2EBluetooth", function()
     end)
 
     it("should cancel an enable that is still being polled when turned off", function()
+        subprocess_finishes = false
         turn_on_succeeds = false
         local instance = newInstance()
         instance:turnBluetoothOn()
@@ -370,6 +385,7 @@ describe("Clara2EBluetooth", function()
     end)
 
     it("should turn Bluetooth off once it comes up after Disable was chosen", function()
+        subprocess_finishes = false
         turn_on_succeeds = false
         local instance = newInstance()
         local completed = 0
@@ -395,6 +411,7 @@ describe("Clara2EBluetooth", function()
     end)
 
     it("should not report a failure for a disabled enable that times out", function()
+        subprocess_finishes = false
         turn_on_succeeds = false
         local instance = newInstance()
 
@@ -409,6 +426,7 @@ describe("Clara2EBluetooth", function()
     end)
 
     it("should not let the poll of a turned-off attempt complete a newer one", function()
+        subprocess_finishes = false
         turn_on_succeeds = false
         local instance = newInstance()
         local first = 0
@@ -426,6 +444,7 @@ describe("Clara2EBluetooth", function()
         UIManager:executeScheduledTasks(1)
 
         enabled = true
+        subprocess_results[instance.enable_attempt.token] = "ok"
         UIManager:executeScheduledTasks()
 
         assert.are.equal(0, first)
@@ -434,6 +453,7 @@ describe("Clara2EBluetooth", function()
     end)
 
     it("should run a callback asked for while enabling once the adapter is up", function()
+        subprocess_finishes = false
         turn_on_succeeds = false
         local instance = newInstance()
         local completed = {}
@@ -447,6 +467,7 @@ describe("Clara2EBluetooth", function()
         end)
 
         enabled = true
+        subprocess_results[instance.enable_attempt.token] = "ok"
         UIManager:executeScheduledTasks()
 
         assert.are.equal(1, turn_on_calls)
@@ -475,6 +496,172 @@ describe("Clara2EBluetooth", function()
         assert.is_false(instance.enable_in_progress)
         assert.are.equal("Failed to enable Bluetooth. Check device logs.", lastMessage())
         assert.are.equal(0, #UIManager._send_event_calls)
+    end)
+
+    describe("enable subprocess result", function()
+        it("should report a failed enable without waiting for the timeout", function()
+            turn_on_succeeds = false
+            subprocess_finishes = true
+            local instance = newInstance()
+            instance:turnBluetoothOn()
+            UIManager:executeScheduledTasks(3)
+
+            assert.is_false(instance.enable_in_progress)
+            assert.are.equal(1, releases)
+            assert.are.equal(1, UIManager._allow_standby_calls)
+            assert.is_false(instance.bluetooth_standby_prevented)
+            assert.are.equal("Failed to enable Bluetooth. Check device logs.", lastMessage())
+
+            -- Enable can be chosen again straight away
+            turn_on_succeeds = true
+            instance:turnBluetoothOn()
+            UIManager:executeScheduledTasks()
+
+            assert.are.equal(2, turn_on_calls)
+            assert.are.equal("Bluetooth enabled", lastMessage())
+        end)
+
+        it("should keep waiting for the adapter after a successful subprocess", function()
+            turn_on_succeeds = false
+            subprocess_finishes = true
+            local instance = newInstance()
+            patch(Clara2EBluetooth, "_writeEnableResult", function(token)
+                subprocess_results[token] = "ok"
+            end)
+            instance:turnBluetoothOn()
+            UIManager:executeScheduledTasks(3)
+            assert.is_true(instance.enable_in_progress)
+
+            enabled = true
+            UIManager:executeScheduledTasks()
+
+            assert.are.equal("Bluetooth enabled", lastMessage())
+        end)
+
+        it("should wait for the subprocess when the adapter is up before it finishes", function()
+            subprocess_finishes = false
+            local instance = newInstance()
+            local completed = 0
+            instance:turnBluetoothOn(false, function()
+                completed = completed + 1
+            end)
+            UIManager:executeScheduledTasks(1)
+            assert.is_true(enabled)
+
+            -- The takeover cycle: up, off and up again while the subprocess runs
+            UIManager:executeScheduledTasks(3)
+            enabled = false
+            UIManager:executeScheduledTasks(3)
+            enabled = true
+            UIManager:executeScheduledTasks(3)
+
+            assert.is_true(instance.enable_in_progress)
+            assert.are.equal(0, completed)
+            assert.are.equal(0, turn_off_calls)
+            assert.are.equal(0, UIManager._allow_standby_calls)
+
+            subprocess_results[instance.enable_attempt.token] = "ok"
+            UIManager:executeScheduledTasks()
+
+            assert.is_false(instance.enable_in_progress)
+            assert.are.equal(1, completed)
+            assert.are.equal("Bluetooth enabled", lastMessage())
+        end)
+
+        it("should accept an adapter that is up when the subprocess records no result", function()
+            subprocess_finishes = false
+            local instance = newInstance()
+            instance:turnBluetoothOn()
+            UIManager:executeScheduledTasks(10)
+            assert.is_true(instance.enable_in_progress)
+
+            -- Accepted once the wait runs out, as before the subprocess wrote results
+            UIManager:executeScheduledTasks(Clara2EBluetooth.BLUETOOTH_ENABLE_MAX_POLLS + 5)
+
+            assert.is_false(instance.enable_in_progress)
+            assert.are.equal("Bluetooth enabled", lastMessage())
+        end)
+
+        it("should ignore a result recorded for another attempt", function()
+            subprocess_finishes = false
+            turn_on_succeeds = false
+            local instance = newInstance()
+            subprocess_results["stale-token"] = "failed"
+            instance:turnBluetoothOn()
+            UIManager:executeScheduledTasks(3)
+
+            assert.is_true(instance.enable_in_progress)
+        end)
+
+        it("should end a cancelled attempt quietly when its subprocess fails", function()
+            subprocess_finishes = false
+            turn_on_succeeds = false
+            local instance = newInstance()
+            instance:turnBluetoothOn()
+            UIManager:executeScheduledTasks(1)
+            instance:turnBluetoothOff()
+            assert.are.equal("Bluetooth disabled", lastMessage())
+
+            subprocess_results[instance.enable_attempt.token] = "failed"
+            UIManager:executeScheduledTasks(3)
+
+            assert.is_false(instance.enable_in_progress)
+            assert.are.equal("Bluetooth disabled", lastMessage())
+            assert.are.equal(1, UIManager._allow_standby_calls)
+        end)
+
+        it("should give each attempt its own token", function()
+            local instance = newInstance()
+            instance:turnBluetoothOn()
+            local first = instance.enable_attempt.token
+            instance:turnBluetoothOff()
+            instance:turnBluetoothOn()
+
+            assert.are_not.equal(first, instance.enable_attempt.token)
+        end)
+    end)
+
+    describe("enable result file", function()
+        local path
+
+        before_each(function()
+            -- The patched ones are the stand-ins above: test the real ones here
+            for i = #originals, 1, -1 do
+                local entry = originals[i]
+
+                if entry[1] == Clara2EBluetooth and entry[2]:match("EnableResult$") then
+                    entry[1][entry[2]] = entry[3]
+                end
+            end
+
+            path = os.tmpname()
+            os.remove(path)
+            patch(Clara2EBluetooth, "ENABLE_RESULT_FILE", path)
+        end)
+
+        after_each(function()
+            os.remove(path)
+            os.remove(path .. ".tmp")
+        end)
+
+        it("should read back what the subprocess wrote for the same attempt", function()
+            assert.is_nil(Clara2EBluetooth._readEnableResult("1-1"))
+
+            Clara2EBluetooth._writeEnableResult("1-1", false)
+            assert.are.equal("failed", Clara2EBluetooth._readEnableResult("1-1"))
+            assert.is_nil(Clara2EBluetooth._readEnableResult("1-2"))
+
+            Clara2EBluetooth._writeEnableResult("1-2", true)
+            assert.are.equal("ok", Clara2EBluetooth._readEnableResult("1-2"))
+            assert.is_nil(io.open(path .. ".tmp", "r"))
+        end)
+
+        it("should remove the result when the attempt ends", function()
+            Clara2EBluetooth._writeEnableResult("1-1", false)
+            newInstance():_endEnableAttempt()
+
+            assert.is_nil(io.open(path, "r"))
+        end)
     end)
 
     describe("menu toggle", function()

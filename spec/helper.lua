@@ -598,6 +598,14 @@ if not package.preload["src/lib/bluetooth/subprocess"] then
             return Subprocess._running_processes[target] == true
         end
 
+        function Subprocess.describeProcesses(target)
+            if not Subprocess.isProcessRunning(target) then
+                return {}
+            end
+
+            return { target .. " pid 1 state D wchan -" }
+        end
+
         function Subprocess.runDetached(argv)
             table.insert(Subprocess._run_detached_calls, argv)
 

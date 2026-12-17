@@ -57,8 +57,27 @@ driver can therefore be unloaded again. When both are off the firmware is lost.
 7. If the plugin loaded the WiFi driver and nothing uses WiFi: unload `moal` and `mlan`, then
    `ntx_io 208 0`
 
-KOReader's launcher unloads `sdio_bt_pwr` but leaves an `hciattach` started by Nickel running. The
-plugin stops such a leftover before step 1.
+KOReader's launcher unloads `sdio_bt_pwr` and stops `bluetoothd`, but leaves an `hciattach` started
+by Nickel running. The plugin stops such a leftover before step 1. If a remote was connected in
+Nickel, that `hciattach` handles `SIGTERM` but then blocks in `tty_wait_until_sent`, waiting for the
+UART to drain into a chip whose Bluetooth function has lost power. The wait is interruptible, so the
+plugin waits 2 seconds after `SIGTERM`, then sends `SIGKILL` and waits up to 3 more. If a daemon is
+still running after that, the plugin logs its pid, state and `wchan`.
+
+The kernel unregisters the killed `hciattach`'s `hci0` only after it exits. Before attaching a new
+UART, the plugin waits up to 3 seconds for `hci0` to go away. If it is still there, it unloads and
+reloads `sdio_bt_pwr` and waits up to 3 seconds more. Once Bluetooth is up, it logs the adapters
+under `/sys/class/bluetooth`.
+
+After stopping daemons left by an earlier session, the plugin turns Bluetooth off (`Powered` false,
+daemons stopped, `sdio_bt_pwr` unloaded), waits 2 seconds and brings it up again. Without this the
+remote cannot connect (see [Starting from Nickel](#starting-from-nickel-with-the-remote-connected)).
+
+Because the adapter is briefly up before this cycle, KOReader waits for the enable subprocess to
+record its result before it treats an adapter that is up as the end of the enable. Without that wait
+it once took the first "up" as success, saw the adapter go down during the cycle, turned it off and
+reported a failure, while the subprocess brought it up again 4 seconds later. If the subprocess
+records no result, an adapter that is up is accepted when the 150-second wait runs out.
 
 ## Turn Off
 
@@ -86,7 +105,7 @@ that went wrong.
 | USB mass storage mode with Bluetooth on        | Works                                                  |
 | Returning to Nickel with Bluetooth on          | No issues                                              |
 | Exiting and re-entering KOReader               | No issues                                              |
-| Rebooting the Kobo                             | No issues                                              |
+| Rebooting the Kobo                             | No issues (Bluetooth off in Nickel, see below)         |
 | Long sleeps over a week                        | No issues, no increased battery use noticed            |
 
 Once during that week the remote did not connect until I turned Bluetooth off and on again. My
@@ -97,6 +116,41 @@ I have kept using the remote since then, and up to today (2026-12-13) it has wor
 problems.
 
 I have only tested the Kobo Remote, not other remotes.
+
+### Starting from Nickel with the remote connected
+
+On 2026-12-16 I took the battery out. Nickel booted with Bluetooth on and connected the remote.
+After that, "Enable on startup" failed every time I started KOReader from Nickel (four times,
+including after a reboot). Each time the log said `The previous Bluetooth daemons did not exit`, 4
+seconds after the plugin started enabling. At that point the plugin waited only 3 seconds for the
+old daemons. It also reported the failure only after its 80-second wait ran out, and ignored Enable
+until then.
+
+On 2026-12-17 I tested a first fix, which waited 12 seconds after `SIGTERM` and then sent
+`SIGKILL`. `hciattach` was still in `tty_wait_until_sent` after 12 seconds, and `SIGKILL` ended it
+at once. Bluetooth came up, but the remote did not connect: each attempt failed at once with
+`le-connection-abort-by-local`, an error that does not appear anywhere else in my logs. Once I
+turned Bluetooth off and on in KOReader, the remote connected within a second. I suspect that the
+new adapter was attached before the old `hci0` was gone, but the log did not show which adapters
+existed.
+
+The next version killed the old daemons after 2 seconds and waited for the old `hci0` to go away.
+That `hci0` was already gone, only `hci0` was registered afterwards, and the remote was refused in
+the same way until I turned Bluetooth off and on. So a leftover adapter is not the cause. In that
+test the leftover `bluetoothd` also ignored `SIGTERM` (`wchan poll_schedule_timeout`). The
+leftover daemons were the plugin's own from an earlier KOReader session: Nickel had kept them
+running rather than starting its own.
+
+I still don't know why the remote is refused after a takeover. The plugin now turns Bluetooth off
+and on once after a takeover, which is what worked by hand every time (see [Turn On](#turn-on)). A
+failed enable is reported as soon as its subprocess gives up, so that Enable can be chosen again
+right away. With this version the remote connected after a start from Nickel.
+
+On the evening of 2026-12-17 Bluetooth came up and the remote connected after each of three starts
+from Nickel, all of them takeovers of Nickel's own daemons. When I turned Bluetooth off in Nickel
+first, there was nothing to take over: Bluetooth was up 2 seconds after the plugin started enabling,
+and the remote connected a second later. I have not yet tested the wait for the enable subprocess
+(see [Turn On](#turn-on)) after a takeover.
 
 ## Known Issues
 

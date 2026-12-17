@@ -19,18 +19,71 @@ local logger = require("logger")
 
 local Clara2EBluetooth = Libra2Bluetooth:extend({})
 
---- Polls for the adapter after starting the subprocess: 80 s in total, longer
---- than everything the subprocess waits for taken together (old daemons 3 s,
---- firmware 10 s, hciattach 20 s, hci0 on D-Bus 5 s, D-Bus reply 25 s, plus the
---- pauses in between). A subprocess still running after the wait would work
---- against the Wi-Fi release and against the next attempt.
+--- Polls for the adapter after starting the subprocess: 150 s in total, longer
+--- than everything the subprocess waits for taken together (old daemons 5 s,
+--- old hci0 6 s, firmware 10 s, hciattach 20 s, hci0 on D-Bus 5 s, D-Bus
+--- reply 25 s, plus the pauses in between; after a takeover the adapter is
+--- turned off and brought up a second time). A subprocess still running after
+--- the wait would work against the Wi-Fi release and against the next attempt.
+--- A subprocess that fails ends the wait early (see ENABLE_RESULT_FILE).
 Clara2EBluetooth.BLUETOOTH_ENABLE_POLL_MILLISECONDS = 250
-Clara2EBluetooth.BLUETOOTH_ENABLE_MAX_POLLS = 320
+Clara2EBluetooth.BLUETOOTH_ENABLE_MAX_POLLS = 600
+
+--- Written by the enable subprocess when it is done: the attempt's token and
+--- "ok" or "failed". The subprocess is double-forked, so it cannot be waited
+--- for; without this a failed enable would be reported only after the whole
+--- wait, and every Enable chosen meanwhile would be ignored.
+Clara2EBluetooth.ENABLE_RESULT_FILE = "/tmp/kobo.koplugin-clara2e-enable-result"
+
+--- Tells the attempts of one KOReader run apart in ENABLE_RESULT_FILE.
+local attempt_counter = 0
 
 --- Set when unloading the Wi-Fi driver the plugin loaded failed; the next
 --- enable tries again. Kept on the class, like KoboBluetooth.wifi_borrowed,
 --- because the plugin can be closed and initialised again meanwhile.
 Clara2EBluetooth.wifi_release_failed = false
+
+---
+--- Records the outcome of the enable subprocess. Runs in the subprocess; the
+--- file is renamed into place so that it is never read half-written.
+--- @param token string The attempt's token
+--- @param ok boolean Whether the adapter was brought up
+function Clara2EBluetooth._writeEnableResult(token, ok)
+    local path = Clara2EBluetooth.ENABLE_RESULT_FILE
+    local file = io.open(path .. ".tmp", "w")
+
+    if not file then
+        return
+    end
+
+    file:write(token, " ", ok and "ok" or "failed", "\n")
+    file:close()
+    os.rename(path .. ".tmp", path)
+end
+
+---
+--- Reads the outcome the enable subprocess of the given attempt recorded.
+--- @param token string The attempt's token
+--- @return string|nil "ok" or "failed", or nil while the subprocess runs
+function Clara2EBluetooth._readEnableResult(token)
+    local file = io.open(Clara2EBluetooth.ENABLE_RESULT_FILE, "r")
+
+    if not file then
+        return nil
+    end
+
+    local content = file:read("*a") or ""
+    file:close()
+
+    local recorded_token, result = content:match("^(%S+) (%a+)")
+
+    -- Left by an earlier attempt whose subprocess outlived it
+    if recorded_token ~= token then
+        return nil
+    end
+
+    return result
+end
 
 ---
 --- Clara 2E devices are supported.
@@ -87,11 +140,14 @@ function Clara2EBluetooth:turnBluetoothOn(is_resume, on_complete)
 
     logger.info("Clara2EBluetooth: Turning Bluetooth ON (is_resume:", is_resume, ")")
 
+    attempt_counter = attempt_counter + 1
+
     local attempt = {
         callbacks = { on_complete },
         cancelled = false,
         prevented_standby = false,
         started = false,
+        token = os.time() .. "-" .. attempt_counter,
     }
     self.enable_in_progress = true
     self.enable_attempt = attempt
@@ -153,9 +209,13 @@ function Clara2EBluetooth:turnBluetoothOn(is_resume, on_complete)
             KoboBluetooth.setWifiBorrowed(true)
         end
 
+        os.remove(Clara2EBluetooth.ENABLE_RESULT_FILE)
+
+        local token = attempt.token
+
         ffiutil.runInSubProcess(function()
             Subprocess.detachFromStorage()
-            DbusAdapter.turnOn()
+            Clara2EBluetooth._writeEnableResult(token, DbusAdapter.turnOn())
         end, false, true)
 
         self:_pollForBluetoothEnabledAndRestoreWifi(
@@ -184,6 +244,7 @@ end
 function Clara2EBluetooth:_endEnableAttempt()
     self.enable_in_progress = false
     self.enable_attempt = nil
+    os.remove(Clara2EBluetooth.ENABLE_RESULT_FILE)
 end
 
 ---
@@ -209,7 +270,53 @@ function Clara2EBluetooth:_pollForBluetoothEnabledAndRestoreWifi(...)
         return
     end
 
+    if
+        attempt.started
+        and Clara2EBluetooth._readEnableResult(attempt.token) == "failed"
+        and not self:isBluetoothEnabled()
+    then
+        self:_failEnableAttempt(...)
+
+        return
+    end
+
+    -- After a takeover the subprocess powers the adapter up, off and up again
+    -- (see Clara2EAdapter.turnOn): the first "up" is not the end of the enable
+    local poll_count, max_polls, poll_interval = ...
+
+    if
+        attempt.started
+        and poll_count + 1 < max_polls
+        and Clara2EBluetooth._readEnableResult(attempt.token) == nil
+        and self:isBluetoothEnabled()
+    then
+        logger.dbg("Clara2EBluetooth: adapter is up but the enable subprocess still runs, waiting for it")
+
+        local args = { ... }
+        args[1] = poll_count + 1
+
+        UIManager:scheduleIn(poll_interval / 1000, function()
+            self:_pollForBluetoothEnabledAndRestoreWifi(unpack(args, 1, 6))
+        end)
+
+        return
+    end
+
     Libra2Bluetooth._pollForBluetoothEnabledAndRestoreWifi(self, ...)
+end
+
+---
+--- Ends an attempt whose subprocess failed, as a timed-out wait would.
+--- See the base class's _pollForBluetoothEnabledAndRestoreWifi for the parameters.
+function Clara2EBluetooth:_failEnableAttempt(_poll_count, _max_polls, _poll_interval, is_resume, initial_wifi_was_on)
+    logger.warn("Clara2EBluetooth: The enable subprocess failed, not waiting for the adapter")
+
+    if self.bluetooth_standby_prevented then
+        UIManager:allowStandby()
+        self.bluetooth_standby_prevented = false
+    end
+
+    self:_restoreWifiState(is_resume, initial_wifi_was_on, false)
 end
 
 ---
