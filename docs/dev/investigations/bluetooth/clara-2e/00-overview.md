@@ -85,6 +85,11 @@ records no result, an adapter that is up is accepted when the 150-second wait ru
 2. Stop `bluetoothd` and `hciattach` and wait for them to exit
 3. Unload `sdio_bt_pwr`
 
+The plugin also does this when KOReader exits to Nickel or powers off (any exit code other than 85
+for a restart or 86 for USB mode), through a hook on `Device:exit`. KOReader's launcher does nothing
+about Bluetooth on exit, so without the hook the plugin's daemons kept running into Nickel (see
+[Starting from Nickel](#starting-from-nickel-with-the-remote-connected)).
+
 ## Device Test
 
 I tested this on my Clara 2E (firmware 4.38.23852, KOReader v2026.07.2) with a Kobo Remote, using it
@@ -146,11 +151,23 @@ and on once after a takeover, which is what worked by hand every time (see [Turn
 failed enable is reported as soon as its subprocess gives up, so that Enable can be chosen again
 right away. With this version the remote connected after a start from Nickel.
 
-On the evening of 2026-12-17 Bluetooth came up and the remote connected after each of three starts
-from Nickel, all of them takeovers of Nickel's own daemons. When I turned Bluetooth off in Nickel
-first, there was nothing to take over: Bluetooth was up 2 seconds after the plugin started enabling,
-and the remote connected a second later. I have not yet tested the wait for the enable subprocess
-(see [Turn On](#turn-on)) after a takeover.
+That test also showed where the leftover daemons came from. When I exited KOReader to Nickel with
+Bluetooth on, Nickel showed Bluetooth as off and could not turn it on. The plugin had left its
+`hciattach` and `bluetoothd` running (in the 08:02 test, the pids from 07:54 survived a USB mode
+session and an exit to Nickel), and Nickel could not start its own. When KOReader started next, the
+launcher cut the chip's power under that `hciattach`, which is the state the takeover deals with.
+The plugin now turns Bluetooth off when KOReader exits (see [Turn Off](#turn-off)). The takeover is
+still needed when Nickel itself had Bluetooth on, as after my battery-out reboot. I have not yet
+tested the exit hook on the device.
+
+On the evening of 2026-12-17 I tested the exit hook. Exiting to Nickel and power-off turned
+Bluetooth off, while restart and USB mode left it on. Bluetooth came up and the remote connected
+after each of three starts from Nickel, all of them takeovers of Nickel's own daemons.
+
+Then I turned Bluetooth off in Nickel and started KOReader. There was nothing to take over:
+Bluetooth was up 2 seconds after the plugin started enabling, and the remote connected a second
+later. Before that start, exiting to Nickel had turned Bluetooth off again. I have not yet tested
+the wait for the enable subprocess (see [Turn On](#turn-on)) after a takeover.
 
 ## Known Issues
 

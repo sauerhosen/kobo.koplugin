@@ -146,6 +146,9 @@ when to use each approach.
   Bluetooth.
 - The device will still automatically suspend or shutdown according to your power settings when
   Bluetooth is enabled.
+- When you exit KOReader to Nickel, or power off or reboot from KOReader, the plugin turns Bluetooth
+  off first, so that Nickel can use Bluetooth as usual. Restarting KOReader and USB mode leave
+  Bluetooth on, as KOReader comes straight back.
 - Paired devices are remembered in the plugin settings so you can reconnect even if Bluetooth is off
   at startup.
 - "Enable on startup" (Settings → Network → Bluetooth → Settings) turns Bluetooth on when KOReader

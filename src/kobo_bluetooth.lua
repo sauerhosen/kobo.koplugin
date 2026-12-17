@@ -78,6 +78,69 @@ KoboBluetooth.DIRECT_CONNECT_MAX_ATTEMPTS = 2
 KoboBluetooth.DIRECT_CONNECT_DISCOVERY_DELAY_TICKS = 4
 
 ---
+--- KOReader exit codes after which koreader.sh starts KOReader again at once
+--- (platform/kobo/koreader.sh: KO_RC_RESTART and KO_RC_USBMS). Bluetooth stays
+--- on for these. Every other exit hands the device to Nickel or powers it off.
+KoboBluetooth.EXIT_CODES_KEEPING_BLUETOOTH = { [85] = true, [86] = true }
+
+---
+--- Installs a hook on Device:exit, which reader.lua calls once UIManager has
+--- stopped and before the KOReader process ends. Without it the daemons that
+--- the plugin started keep running into Nickel: Nickel then sees Bluetooth as
+--- off and cannot turn it on, and the next KOReader start finds the daemons
+--- stuck (the launcher cuts the chip's power under them). Installed once per
+--- KOReader run; the hook calls the singleton KoboBluetooth.
+function KoboBluetooth:_installExitHook()
+    if Device._kobo_bluetooth_original_exit then
+        return
+    end
+
+    local original_exit = Device.exit
+    Device._kobo_bluetooth_original_exit = original_exit
+
+    Device.exit = function(device, ...)
+        local ok, err = pcall(self.onKOReaderExit, self, UIManager._exit_code)
+
+        if not ok then
+            logger.warn("KoboBluetooth: Turning Bluetooth off on exit failed:", err)
+        end
+
+        if original_exit then
+            return original_exit(device, ...)
+        end
+    end
+end
+
+---
+--- Turns Bluetooth off when KOReader exits for good (to Nickel, a reboot or a
+--- power-off), so that Nickel gets the chip in the state it expects. Bluetooth
+--- stays on when KOReader restarts or enters USB mode, as KOReader comes back
+--- straight after.
+--- @param exit_code number|nil UIManager's exit code
+function KoboBluetooth:onKOReaderExit(exit_code)
+    if not self:isDeviceSupported() then
+        return
+    end
+
+    if exit_code and KoboBluetooth.EXIT_CODES_KEEPING_BLUETOOTH[exit_code] then
+        logger.info("KoboBluetooth: KOReader exits with code", exit_code, "and comes back, leaving Bluetooth as it is")
+
+        return
+    end
+
+    if self:isBluetoothEnabled() then
+        logger.info("KoboBluetooth: KOReader exits with code", exit_code, ", turning Bluetooth off")
+        self:turnBluetoothOff(false)
+
+        return
+    end
+
+    if self.enable_in_progress then
+        logger.warn("KoboBluetooth: KOReader exits while Bluetooth is being enabled, it may stay on")
+    end
+end
+
+---
 --- Checks if Bluetooth control is supported on this device.
 --- Base implementation returns false. Subclasses should override.
 --- @return boolean True if device is supported, false otherwise.
@@ -136,6 +199,7 @@ function KoboBluetooth:initWithPlugin(plugin)
 
     logger.info("KoboBluetooth: Initialized on MTK device")
 
+    self:_installExitHook()
     self:_cleanup(false)
 
     self.is_closed = false
